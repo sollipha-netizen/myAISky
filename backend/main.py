@@ -41,6 +41,10 @@ DB_PATH = BASE_DIR / "weather_logs.db"              # backend/weather_logs.db (�
 
 POLL_SECONDS = int(os.environ.get("WEATHER_POLL_SECONDS", "600"))
 
+# 기상청 재시도: 일시 장애(네트워크/타임아웃/5xx)만 최대 2회. 인증 거부(401/403)는 재시도하지 않는다.
+KMA_MAX_RETRIES = 2
+KMA_RETRY_BACKOFF = 1.0  # 재시도 대기(초) = 값 * 시도 번호
+
 # 강수형태(PTY) 코드 -> 설명
 PTY_LABEL = {1: "비", 2: "비/눈", 3: "눈", 5: "빗방울", 6: "빗방울/눈날림", 7: "눈날림"}
 # 하늘상태(SKY) 코드 -> 설명
@@ -103,6 +107,36 @@ def query_history(limit: int, offset: int) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def latest_cached_weather(reason: str) -> dict | None:
+    """DB의 가장 최근 관측 1건을 폴백 응답 형식으로 반환한다. 없거나 읽기에 실패하면 None.
+
+    DB에 쓰지 않는다(폴백 결과를 가짜 관측으로 적재하지 않기 위함).
+    """
+    try:
+        with closing(_connect()) as conn:
+            row = conn.execute(
+                "SELECT temperature, condition, timestamp FROM weather_logs "
+                "ORDER BY timestamp DESC LIMIT 1"
+            ).fetchone()
+    except sqlite3.Error as exc:
+        log.warning("캐시 조회 실패: %s", exc)
+        return None
+    if row is None:
+        return None
+    return {
+        "location": LOCATION_NAME,
+        "nx": SEOUL_NX,
+        "ny": SEOUL_NY,
+        "timestamp": row["timestamp"],
+        "temperature": row["temperature"],
+        "condition": row["condition"],
+        "source": "Korea Meteorological Administration (KMA)",
+        "cached": True,
+        "stale": True,
+        "error": reason,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 기상청 API
 # ---------------------------------------------------------------------------
@@ -116,6 +150,41 @@ def _kma_fcst_base_datetime(now: datetime) -> tuple[str, str]:
     """초단기예보(getUltraSrtFcst)는 매시 30분 기준, 매시 45분 이후 제공된다."""
     t = now if now.minute >= 45 else now - timedelta(hours=1)
     return t.strftime("%Y%m%d"), t.strftime("%H30")
+
+
+class KmaError(Exception):
+    """기상청 조회 실패(상위 장애). 메시지에는 serviceKey(요청 URL)를 포함하지 않는다. DB 미기록 시 502."""
+
+
+class KmaAuthError(KmaError):
+    """인증키 거부(401/403). 재시도하지 않는다."""
+
+
+async def _kma_request(client: httpx.AsyncClient, url: str, query: dict) -> httpx.Response:
+    """기상청 GET. 일시 장애(네트워크/타임아웃/5xx)만 KMA_MAX_RETRIES 회까지 재시도한다.
+
+    예외 메시지에 요청 URL을 넣지 않는다(URL에 serviceKey가 들어 있기 때문).
+    """
+    for attempt in range(KMA_MAX_RETRIES + 1):
+        try:
+            resp = await client.get(url, params=query, timeout=10)
+        except httpx.TransportError as exc:
+            reason = f"네트워크 오류({type(exc).__name__})"
+        else:
+            if resp.status_code in (401, 403):
+                raise KmaAuthError(
+                    f"기상청 인증 거부(HTTP {resp.status_code}): 인증키(KMA_SERVICE_KEY) 설정 "
+                    "또는 공공데이터포털 활용신청 승인 상태를 확인하세요."
+                )
+            if resp.status_code < 400:
+                return resp
+            if resp.status_code < 500:
+                raise KmaError(f"기상청 HTTP {resp.status_code} 응답")
+            reason = f"기상청 서버 오류(HTTP {resp.status_code})"
+        if attempt == KMA_MAX_RETRIES:
+            raise KmaError(f"{reason}, 재시도 {KMA_MAX_RETRIES}회 후 실패")
+        await asyncio.sleep(KMA_RETRY_BACKOFF * (attempt + 1))
+    raise KmaError("기상청 요청 실패")  # 루프 내에서 항상 return 또는 raise 되므로 도달하지 않음
 
 
 async def _kma_get(client: httpx.AsyncClient, operation: str, params: dict) -> list[dict]:
@@ -132,13 +201,15 @@ async def _kma_get(client: httpx.AsyncClient, operation: str, params: dict) -> l
         "ny": SEOUL_NY,
         **params,
     }
-    resp = await client.get(f"{KMA_BASE_URL}/{operation}", params=query, timeout=10)
-    resp.raise_for_status()
+    resp = await _kma_request(client, f"{KMA_BASE_URL}/{operation}", query)
     body = resp.json()["response"]
     header = body["header"]
     if header["resultCode"] != "00":
-        raise RuntimeError(f"KMA 오류 {header['resultCode']}: {header['resultMsg']}")
-    return body["body"]["items"]["item"]
+        raise KmaError(f"KMA 오류 {header['resultCode']}: {header['resultMsg']}")
+    items = body["body"]["items"]
+    if not isinstance(items, dict) or not items.get("item"):
+        raise KmaError("기상청 응답 items 가 비어 있습니다.")
+    return items["item"]
 
 
 async def fetch_current_weather() -> dict:
@@ -158,6 +229,8 @@ async def fetch_current_weather() -> dict:
         obs_date = ncst_items[0]["baseDate"]
         obs_time = ncst_items[0]["baseTime"]
 
+        if "T1H" not in values:
+            raise KmaError("기상청 응답에 기온(T1H) 항목이 없습니다.")
         temperature = float(values["T1H"])
         pty = int(float(values.get("PTY", 0)))
 
@@ -169,7 +242,9 @@ async def fetch_current_weather() -> dict:
                 client, "getUltraSrtFcst", {"base_date": fcst_date, "base_time": fcst_time}
             )
             sky_items = [it for it in fcst_items if it["category"] == "SKY"]
-            sky = int(sky_items[0]["fcstValue"]) if sky_items else 1
+            if not sky_items:
+                raise KmaError("기상청 응답에 하늘상태(SKY) 항목이 없습니다.")
+            sky = int(sky_items[0]["fcstValue"])
             condition = SKY_LABEL.get(sky, "맑음")
 
     observed_at = datetime.strptime(f"{obs_date}{obs_time}", "%Y%m%d%H%M").replace(tzinfo=KST)
@@ -228,13 +303,22 @@ def dashboard():
 
 @app.get("/api/weather")
 async def get_weather():
-    """기상청 실제 데이터를 조회해 DB에 저장하고 JSON으로 반환한다."""
+    """기상청 실제 데이터를 조회해 DB에 저장하고 JSON으로 반환한다.
+
+    조회가 실패하면 DB의 최신 기록을 cached/stale 표시와 함께 200으로 반환한다(DB에는 저장하지 않음).
+    DB에도 기록이 없으면 에러 상태코드를 반환한다.
+    """
     try:
         return await fetch_and_store()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-    except (httpx.HTTPError, KeyError, ValueError, IndexError) as exc:
-        raise HTTPException(status_code=502, detail=f"기상청 API 호출 실패: {exc}")
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        log.warning("기상청 조회 실패, 캐시 폴백 시도: %s", reason)
+        cached = latest_cached_weather(reason)
+        if cached is not None:
+            return cached
+        if isinstance(exc, RuntimeError):
+            raise HTTPException(status_code=500, detail=reason)
+        raise HTTPException(status_code=502, detail=f"기상청 API 호출 실패: {reason}")
 
 
 @app.get("/api/weather/history")
