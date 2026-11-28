@@ -9,6 +9,14 @@
         "@modelcontextprotocol/server-filesystem",
         "C:/myAISky"
       ]
+    },
+    "sqlite": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-server-sqlite",
+        "C:/myAISky/myDB.db"
+      ]
     }
   }
 }
