@@ -1,0 +1,78 @@
+:root {
+  --bg1: #1e3a8a;
+  --bg2: #0f172a;
+  --card: rgba(255, 255, 255, 0.08);
+  --border: rgba(255, 255, 255, 0.14);
+  --text: #f8fafc;
+  --muted: #94a3b8;
+  --accent: #38bdf8;
+  --danger: #f87171;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg1: #dbeafe;
+    --bg2: #f8fafc;
+    --card: rgba(255, 255, 255, 0.85);
+    --border: rgba(15, 23, 42, 0.1);
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #0284c7;
+    --danger: #dc2626;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: 16px;
+  font-family: "Pretendard", "Malgun Gothic", system-ui, sans-serif;
+  color: var(--text);
+  background: linear-gradient(160deg, var(--bg1), var(--bg2));
+}
+
+.wrap { max-width: 720px; margin: 0 auto; }
+
+/* 상단 배경 이미지(sky.jpg) + 어두운 오버레이 — 테마와 관계없이 글자가 잘 보이도록 고정 */
+.hero {
+  position: relative;
+  margin: 8px 0 16px;
+  padding: 22px 24px;
+  border-radius: 20px;
+  overflow: hidden;
+  color: #f8fafc;
+  background:
+    linear-gradient(180deg, rgba(15, 23, 42, 0.35), rgba(15, 23, 42, 0.7)),
+    url("/static/images/sky.jpg") center / cover no-repeat;
+}
+.hero-text { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+h1 { font-size: 1.4rem; margin: 0; }
+#updated { color: #cbd5e1; font-size: 0.85rem; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 28px 24px;
+  backdrop-filter: blur(8px);
+  text-align: center;
+}
+.loc { color: var(--muted); font-size: 0.95rem; }
+.temp { font-size: clamp(3.5rem, 14vw, 6rem); font-weight: 700; margin: 8px 0; color: var(--accent); }
+.temp small { font-size: 0.4em; vertical-align: top; }
+.cond { font-size: 1.4rem; font-weight: 600; }
+.meta { color: var(--muted); font-size: 0.85rem; margin-top: 12px; }
+.error { color: var(--danger); font-weight: 600; }
+
+h2 { font-size: 1.05rem; margin: 24px 0 8px; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 14px; overflow: hidden; }
+th, td { padding: 10px 12px; text-align: left; font-size: 0.92rem; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 500; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr:last-child td { border-bottom: none; }
+
+@media (max-width: 480px) {
+  body { padding: 12px; }
+  th, td { padding: 8px; font-size: 0.85rem; }
+}
