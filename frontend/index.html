@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>myAISky 날씨 대시보드</title>
+  <link rel="icon" href="data:," />
+  <style>
+    :root {
+      --bg1: #1e3a8a;
+      --bg2: #0f172a;
+      --card: rgba(255, 255, 255, 0.08);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --danger: #f87171;
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --bg1: #dbeafe;
+        --bg2: #f8fafc;
+        --card: rgba(255, 255, 255, 0.85);
+        --border: rgba(15, 23, 42, 0.1);
+        --text: #0f172a;
+        --muted: #64748b;
+        --accent: #0284c7;
+        --danger: #dc2626;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 16px;
+      font-family: "Pretendard", "Malgun Gothic", system-ui, sans-serif;
+      color: var(--text);
+      background: linear-gradient(160deg, var(--bg1), var(--bg2));
+    }
+    .wrap { max-width: 720px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: baseline; margin: 8px 0 16px; }
+    h1 { font-size: 1.4rem; margin: 0; }
+    #updated { color: var(--muted); font-size: 0.85rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px 24px;
+      backdrop-filter: blur(8px);
+      text-align: center;
+    }
+    .loc { color: var(--muted); font-size: 0.95rem; }
+    .temp { font-size: clamp(3.5rem, 14vw, 6rem); font-weight: 700; margin: 8px 0; color: var(--accent); }
+    .temp small { font-size: 0.4em; vertical-align: top; }
+    .cond { font-size: 1.4rem; font-weight: 600; }
+    .meta { color: var(--muted); font-size: 0.85rem; margin-top: 12px; }
+    .error { color: var(--danger); font-weight: 600; }
+    h2 { font-size: 1.05rem; margin: 24px 0 8px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 14px; overflow: hidden; }
+    th, td { padding: 10px 12px; text-align: left; font-size: 0.92rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr:last-child td { border-bottom: none; }
+    @media (max-width: 480px) {
+      body { padding: 12px; }
+      th, td { padding: 8px; font-size: 0.85rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>myAISky 날씨</h1>
+      <span id="updated"></span>
+    </header>
+
+    <section class="card" id="current">
+      <div class="loc">서울 · 기상청 실측 데이터 불러오는 중…</div>
+    </section>
+
+    <h2>최근 적재 기록</h2>
+    <table>
+      <thead>
+        <tr><th>관측 시각</th><th class="num">기온</th><th>상태</th></tr>
+      </thead>
+      <tbody id="history">
+        <tr><td colspan="3">데이터 없음</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    const REFRESH_MS = 60 * 1000;
+    const ICON = { "맑음": "☀️", "구름많음": "⛅", "흐림": "☁️", "비": "🌧️", "비/눈": "🌨️", "눈": "❄️", "빗방울": "🌦️", "빗방울/눈날림": "🌨️", "눈날림": "🌨️" };
+
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const fmtTime = (iso) => { const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
+
+    function renderCurrent(d) {
+      document.getElementById("current").innerHTML = `
+        <div class="loc">${esc(d.location)} (격자 ${d.nx}, ${d.ny})</div>
+        <div class="temp">${esc(d.temperature)}<small>℃</small></div>
+        <div class="cond">${ICON[d.condition] ?? "🌡️"} ${esc(d.condition)}</div>
+        <div class="meta">관측 ${esc(fmtTime(d.timestamp))} · ${esc(d.source)}</div>`;
+    }
+
+    function renderError(msg) {
+      document.getElementById("current").innerHTML = `<div class="error">날씨 정보를 가져오지 못했습니다</div><div class="meta">${esc(msg)}</div>`;
+    }
+
+    function renderHistory(rows) {
+      const tbody = document.getElementById("history");
+      if (!rows.length) { tbody.innerHTML = `<tr><td colspan="3">데이터 없음</td></tr>`; return; }
+      tbody.innerHTML = rows.map((r) => `
+        <tr>
+          <td>${esc(fmtTime(r.timestamp))}</td>
+          <td class="num">${esc(r.temperature)}℃</td>
+          <td>${ICON[r.condition] ?? ""} ${esc(r.condition)}</td>
+        </tr>`).join("");
+    }
+
+    async function load() {
+      try {
+        const res = await fetch("/api/weather", { cache: "no-store" });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        renderCurrent(body);
+      } catch (e) {
+        renderError(e.message);
+      }
+      try {
+        const res = await fetch("/api/weather/history?limit=12", { cache: "no-store" });
+        renderHistory(await res.json());
+      } catch (_) { /* 기록 조회 실패는 무시 */ }
+      document.getElementById("updated").textContent = "갱신 " + new Date().toLocaleTimeString("ko-KR");
+    }
+
+    load();
+    setInterval(load, REFRESH_MS);
+  </script>
+</body>
+</html>
