@@ -180,7 +180,7 @@ async def fetch_current_weather() -> dict:
         "timestamp": observed_at.isoformat(timespec="seconds"),
         "temperature": temperature,
         "condition": condition,
-        "source": "기상청 초단기실황/초단기예보",
+        "source": "Korea Meteorological Administration (KMA)",
     }
 
 
